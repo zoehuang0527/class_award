@@ -1,0 +1,449 @@
+import { demoStore, firebaseConnection, isLocal, useEmulators } from './store.js';
+import { petById, pets, petStage, petStages } from './pets.js';
+
+const byId = id => document.getElementById(id);
+const selected = new Set();
+const number = new Intl.NumberFormat('zh-TW');
+const date = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short' });
+const maxSelection = 100;
+let students = [];
+let records = [];
+let archiveTarget;
+let petTarget;
+let store;
+let stopListening;
+let adjusting = false;
+let toastTimer;
+let session = 0;
+
+function element(tag, className, text) {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setMessage(id, message) {
+  const node = byId(id);
+  node.textContent = message;
+  node.hidden = !message;
+}
+
+function notify(message) {
+  setMessage('toast', message);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => setMessage('toast', ''), 4000);
+}
+
+function visibleStudents() {
+  const query = byId('search').value.trim().normalize('NFKC').toLowerCase();
+  return students.filter(student => student.name.normalize('NFKC').toLowerCase().includes(query)
+    || String(student.seat).padStart(2, '0').includes(query));
+}
+
+function petSprite(pet, stage) {
+  const sprite = element('span', 'pet-sprite');
+  sprite.style.backgroundPosition = (stage / (petStages.length - 1) * 100) + '% '
+    + (pets.indexOf(pet) / (pets.length - 1) * 100) + '%';
+  sprite.setAttribute('aria-hidden', 'true');
+  return sprite;
+}
+
+function petButton(student) {
+  const pet = petById(student.pet);
+  const stage = petStage(student.points);
+  const button = element('button', 'student-pet');
+  button.type = 'button';
+  button.dataset.stage = String(stage);
+  button.setAttribute('aria-label', '選擇 ' + student.seat + ' 號 ' + student.name
+    + ' 的寵物，目前是' + pet.name + '・' + petStages[stage].name);
+  const detail = element('span', 'pet-detail');
+  detail.append(element('strong', '', pet.name), element('span', 'pet-stage', petStages[stage].name));
+  button.append(petSprite(pet, stage), detail, element('span', 'pet-edit', '更換'));
+  button.addEventListener('click', () => {
+    petTarget = student.id;
+    setMessage('pet-error', '');
+    renderPetDialog(student, pet.id);
+    byId('pet-dialog').showModal();
+  });
+  return button;
+}
+
+function renderPetGrowth(pet, points) {
+  const stageIndex = petStage(points);
+  const steps = petStages.map((stage, index) => {
+    const next = petStages[index + 1];
+    const range = index === 0 ? (next.min - 1) + ' 點以下'
+      : next ? stage.min + '–' + (next.min - 1) + ' 點' : stage.min + ' 點以上';
+    const item = element('li', 'pet-step');
+    if (index === stageIndex) item.setAttribute('aria-current', 'step');
+    item.append(petSprite(pet, index), element('span', '', stage.name), element('small', '', range));
+    return item;
+  });
+  byId('pet-stages').replaceChildren(...steps);
+  const next = petStages[stageIndex + 1];
+  byId('pet-next').textContent = next
+    ? '再獲得 ' + number.format(next.min - points) + ' 點即可成為' + next.name + '。'
+    : '寵物已達到最高階段。';
+}
+
+function renderPetDialog(student, selectedPet) {
+  const stage = petStage(student.points);
+  byId('pet-student').textContent = student.seat + ' 號 ' + student.name + ' · 目前 ' + number.format(student.points) + ' 點';
+  const choices = pets.map(pet => {
+    const label = element('label', 'pet-option');
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'pet';
+    input.value = pet.id;
+    input.checked = pet.id === selectedPet;
+    input.addEventListener('change', () => {
+      if (input.checked) renderPetGrowth(pet, student.points);
+    });
+    const preview = element('span', 'pet-option-preview');
+    preview.append(petSprite(pet, stage), element('span', '', pet.name));
+    label.append(input, preview);
+    return label;
+  });
+  byId('pet-options').replaceChildren(...choices);
+  renderPetGrowth(petById(selectedPet), student.points);
+}
+
+function studentCard(student) {
+  const item = element('li', 'student-card');
+  item.dataset.id = student.id;
+  item.dataset.color = String(student.seat % 4);
+  const label = element('label', 'student-choice');
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.setAttribute('aria-label', '選取 ' + student.seat + ' 號 ' + student.name);
+  const initials = element('span', 'avatar', Array.from(student.name)[0]);
+  initials.setAttribute('aria-hidden', 'true');
+  const name = element('span', 'student-name', student.name);
+  const seat = element('span', 'student-seat', String(student.seat).padStart(2, '0') + ' 號');
+  const identity = element('span', 'identity');
+  identity.append(name, seat);
+  const score = element('span', 'student-points', number.format(student.points));
+  score.append(element('small', '', ' 點'));
+  label.append(check, initials, identity, score);
+
+  const archive = element('button', 'archive-button', '移出');
+  archive.type = 'button';
+  archive.setAttribute('aria-label', '移出 ' + student.seat + ' 號 ' + student.name);
+  archive.addEventListener('click', () => {
+    archiveTarget = student;
+    setMessage('archive-error', '');
+    byId('archive-description').textContent = '將 ' + student.seat + ' 號 ' + student.name + ' 移出名單？既有的點數調整紀錄會保留。';
+    byId('archive-dialog').showModal();
+  });
+  check.addEventListener('change', () => {
+    if (check.checked) selected.add(student.id);
+    else selected.delete(student.id);
+    renderSelection();
+  });
+  item.append(label, archive, petButton(student));
+  return item;
+}
+
+function renderRoster() {
+  const visible = visibleStudents();
+  byId('total-students').textContent = number.format(students.length);
+  byId('total-points').textContent = number.format(students.reduce((total, student) => total + student.points, 0));
+  byId('roster-count').textContent = visible.length + ' 人';
+  byId('students').replaceChildren(...visible.map(studentCard));
+  const empty = students.length === 0 ? '名單目前是空的。按「新增學生」加入第一位學生。' : '找不到符合的學生。';
+  setMessage('empty-roster', visible.length ? '' : empty);
+  renderSelection();
+}
+
+function renderSelection() {
+  const visible = visibleStudents();
+  const allVisibleSelected = visible.length > 0 && visible.every(student => selected.has(student.id));
+  byId('selection-count').textContent = '已選 ' + selected.size + ' 位學生';
+  byId('clear-selection').disabled = !selected.size || adjusting;
+  byId('select-all').textContent = allVisibleSelected ? '取消選取顯示學生' : '選取顯示學生';
+  byId('select-all').disabled = adjusting || !visible.length
+    || (!allVisibleSelected && selected.size >= maxSelection);
+  byId('apply').disabled = adjusting || selected.size === 0;
+  byId('mobile-adjust').hidden = selected.size === 0;
+  byId('mobile-adjust').textContent = '調整點數 · 已選 ' + selected.size + ' 位';
+  for (const card of byId('students').children) {
+    const check = card.querySelector('input');
+    check.checked = selected.has(card.dataset.id);
+    check.disabled = adjusting || (!check.checked && selected.size >= maxSelection);
+    card.querySelector('.archive-button').disabled = adjusting;
+  }
+  const names = students.filter(student => selected.has(student.id));
+  const chips = names.slice(0, 8).map(student => element('li', 'chip', student.seat + ' 號 ' + student.name));
+  if (names.length > 8) chips.push(element('li', 'chip', '另 ' + (names.length - 8) + ' 位'));
+  byId('selected-names').replaceChildren(...chips);
+}
+
+function renderHistory() {
+  byId('empty-history').hidden = records.length > 0;
+  byId('records').replaceChildren(...records.map(record => {
+    const entry = element('li', 'record');
+    const score = element('span', 'record-score', (record.delta > 0 ? '+' : '−') + Math.abs(record.delta) + ' 點');
+    score.classList.toggle('negative', record.delta < 0);
+    const details = element('div', 'record-details');
+    const names = record.students.map(student => student.seat + ' 號 ' + student.name).join('、');
+    details.append(element('strong', '', record.reason), element('p', '', record.students.length + ' 位學生 · ' + names));
+    entry.append(score, details, element('time', '', date.format(record.createdAt)));
+    return entry;
+  }));
+}
+
+function setView(view) {
+  const history = view === 'history';
+  byId('roster').hidden = history;
+  byId('history').hidden = !history;
+  byId('overview-title').textContent = history ? '點數紀錄' : '班級總覽';
+  byId('overview-description').textContent = history
+    ? '查看每次加扣點的原因、時間與學生。'
+    : '查看學生點數，選取學生即可加點或扣點。';
+  for (const button of byId('nav').querySelectorAll('button')) {
+    if (button.dataset.view === view) button.setAttribute('aria-current', 'page');
+    else button.removeAttribute('aria-current');
+  }
+}
+
+function showEntry(title, message, login = false) {
+  byId('entry').hidden = false;
+  byId('entry-title').textContent = title;
+  setMessage('entry-status', message);
+  byId('login').hidden = !login;
+  byId('dashboard').hidden = true;
+  byId('nav').hidden = true;
+}
+
+function connect(storeToUse, demo = false) {
+  const currentSession = ++session;
+  store = storeToUse;
+  let studentsReady = false;
+  let historyReady = false;
+  function showDashboard() {
+    if (!studentsReady || !historyReady || currentSession !== session) return;
+    byId('entry').hidden = true;
+    byId('dashboard').hidden = false;
+    byId('nav').hidden = false;
+    byId('demo').hidden = !demo;
+  }
+  stopListening = store.subscribe(
+    roster => {
+      if (currentSession !== session) return;
+      students = roster.sort((a, b) => a.seat - b.seat || a.name.localeCompare(b.name, 'zh-TW'));
+      const active = new Set(students.map(student => student.id));
+      for (const id of selected) {
+        if (!active.has(id)) selected.delete(id);
+      }
+      renderRoster();
+      if (byId('pet-dialog').open) {
+        const student = students.find(student => student.id === petTarget);
+        if (student) {
+          const chosen = new FormData(byId('pet-form')).get('pet');
+          renderPetDialog(student, chosen ?? petById(student.pet).id);
+        }
+      }
+      studentsReady = true;
+      showDashboard();
+    },
+    history => {
+      if (currentSession !== session) return;
+      records = history;
+      renderHistory();
+      historyReady = true;
+      showDashboard();
+    },
+    error => {
+      if (currentSession !== session) return;
+      disconnect();
+      const message = error.code === 'permission-denied'
+        ? '此帳號尚未取得教師權限。請在 Firebase 設定教師名單後重新登入。'
+        : '請確認網路及 Firebase 設定，再登出並重新登入。';
+      showEntry('無法開啟班級', message);
+    }
+  );
+}
+
+function disconnect() {
+  session += 1;
+  stopListening?.();
+  stopListening = undefined;
+  store = undefined;
+  students = [];
+  records = [];
+  selected.clear();
+  clearTimeout(toastTimer);
+  setMessage('toast', '');
+  for (const id of ['add', 'archive', 'adjust', 'pet-form']) byId(id).reset();
+  for (const id of ['add-dialog', 'archive-dialog', 'pet-dialog']) byId(id).close();
+  byId('search').value = '';
+  setMessage('adjust-error', '');
+  renderRoster();
+  renderHistory();
+  setView('roster');
+}
+
+function errorMessage(error) {
+  if (!error.code) return error.message;
+  if (error.code === 'permission-denied') return '帳號沒有操作權限，請確認教師名單設定。';
+  return '操作未完成，請確認網路連線後再試。';
+}
+
+function onSubmit(id, errorId, action) {
+  const form = byId(id);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (form.dataset.busy) return;
+    const currentSession = session;
+    const submit = form.querySelector('[type="submit"]');
+    form.dataset.busy = 'true';
+    const dialog = form.closest('dialog');
+    const cancel = event => event.preventDefault();
+    dialog?.addEventListener('cancel', cancel);
+    const close = dialog?.querySelector('[data-close]');
+    if (close) close.disabled = true;
+    submit.disabled = true;
+    setMessage(errorId, '');
+    try {
+      await action(() => currentSession === session);
+    } catch (error) {
+      if (currentSession === session) setMessage(errorId, errorMessage(error));
+    } finally {
+      dialog?.removeEventListener('cancel', cancel);
+      if (close) close.disabled = false;
+      delete form.dataset.busy;
+      submit.disabled = false;
+      renderSelection();
+    }
+  });
+}
+
+byId('nav').addEventListener('click', event => {
+  const view = event.target.dataset.view;
+  if (view) setView(view);
+});
+byId('search').addEventListener('input', renderRoster);
+byId('mobile-adjust').addEventListener('click', () => byId('adjust-title').focus());
+byId('clear-selection').addEventListener('click', () => {
+  selected.clear();
+  renderSelection();
+});
+byId('select-all').addEventListener('click', () => {
+  const visible = visibleStudents();
+  if (visible.every(student => selected.has(student.id))) {
+    visible.forEach(student => selected.delete(student.id));
+  } else {
+    for (const student of visible) {
+      if (selected.size >= maxSelection) {
+        notify('每次最多可調整 100 位學生。');
+        break;
+      }
+      selected.add(student.id);
+    }
+  }
+  renderSelection();
+});
+byId('open-add').addEventListener('click', () => {
+  const seats = new Set(students.map(student => student.seat));
+  const available = Array.from({ length: 999 }, (_, index) => index + 1).find(seat => !seats.has(seat));
+  byId('add').reset();
+  byId('seat').value = available ?? '';
+  setMessage('add-error', '');
+  byId('add-dialog').showModal();
+  byId('name').focus();
+});
+for (const button of document.querySelectorAll('[data-close]')) {
+  button.addEventListener('click', () => byId(button.dataset.close).close());
+}
+
+onSubmit('add', 'add-error', async isCurrent => {
+  const name = byId('name').value.trim();
+  const seat = byId('seat').valueAsNumber;
+  if (!name) throw new Error('請輸入學生姓名。');
+  if (!Number.isInteger(seat) || seat < 1 || seat > 999) throw new Error('請輸入 1 至 999 的整數座號。');
+  await store.add(name, seat);
+  if (!isCurrent()) return;
+  byId('add-dialog').close();
+  notify('已新增 ' + name + '。');
+});
+onSubmit('archive', 'archive-error', async isCurrent => {
+  const { id, name } = archiveTarget;
+  await store.archive(id);
+  if (!isCurrent()) return;
+  byId('archive-dialog').close();
+  notify('已將 ' + name + ' 移出名單。');
+});
+onSubmit('pet-form', 'pet-error', async isCurrent => {
+  const student = students.find(student => student.id === petTarget);
+  if (!student) throw new Error('這位學生已移出名單。');
+  const pet = petById(new FormData(byId('pet-form')).get('pet'));
+  await store.setPet(student.id, pet.id);
+  if (!isCurrent()) return;
+  byId('pet-dialog').close();
+  byId('students').querySelector('[data-id="' + CSS.escape(student.id) + '"] .student-pet')?.focus();
+  notify('已為 ' + student.name + ' 選擇' + pet.name + '。');
+});
+onSubmit('adjust', 'adjust-error', async isCurrent => {
+  const ids = students.filter(student => selected.has(student.id)).map(student => student.id);
+  const reason = byId('reason').value.trim();
+  if (!ids.length) throw new Error('請至少選取一位學生。');
+  if (!reason) throw new Error('請輸入調整原因。');
+  const points = byId('points').valueAsNumber;
+  if (!Number.isInteger(points) || points < 1 || points > 999) throw new Error('請輸入 1 至 999 的整數點數。');
+  const direction = Number(new FormData(byId('adjust')).get('direction'));
+  adjusting = true;
+  byId('adjust-fields').disabled = true;
+  renderSelection();
+  try {
+    await store.adjust(ids, points * direction, reason);
+    if (!isCurrent()) return;
+    selected.clear();
+    byId('adjust').reset();
+    notify('已為 ' + ids.length + ' 位學生各' + (direction > 0 ? '加' : '扣') + ' ' + points + ' 點。');
+  } finally {
+    adjusting = false;
+    byId('adjust-fields').disabled = false;
+  }
+});
+
+async function start() {
+  if (isLocal && !useEmulators) {
+    connect(demoStore(), true);
+    return;
+  }
+  const firebase = await firebaseConnection();
+  onSubmit('login', 'entry-status', async () => {
+    try {
+      await firebase.login(byId('email').value.trim(), byId('password').value);
+    } catch (error) {
+      const message = error.code === 'auth/network-request-failed'
+        ? '無法連線，請檢查網路後再試。'
+        : '登入失敗。請確認教師帳號及密碼。';
+      throw new Error(message);
+    }
+  });
+  byId('sign-out').addEventListener('click', async () => {
+    try {
+      await firebase.logout();
+    } catch {
+      notify('登出失敗，請再試一次。');
+    }
+  });
+  firebase.onUser(user => {
+    disconnect();
+    byId('sign-out').hidden = !user;
+    if (user) {
+      byId('login').reset();
+      showEntry('正在載入班級', '正在同步學生名單與點數紀錄。');
+      connect(firebase.classroom(user));
+    } else {
+      showEntry('教師登入', '使用 Firebase 管理員建立的教師帳號。', true);
+    }
+  });
+}
+
+start().catch(error => {
+  console.error(error);
+  showEntry('無法啟動班級獎勵系統', '請確認 Firebase Hosting 設定與網路連線後重新整理。');
+});

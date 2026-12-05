@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#11352f">
+  <title>班級獎勵系統</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand"><span class="brand-icon" aria-hidden="true"></span>班級獎勵系統</div>
+      <nav id="nav" aria-label="主要導覽" hidden>
+        <button type="button" data-view="roster" aria-current="page">班級總覽</button>
+        <button type="button" data-view="history">點數紀錄</button>
+      </nav>
+      <button id="sign-out" class="sign-out" type="button" hidden>登出</button>
+    </div>
+  </header>
+  <main>
+    <section id="entry" class="panel entry" aria-labelledby="entry-title">
+      <h1 id="entry-title">正在載入</h1>
+      <p id="entry-status" role="status">正在準備班級獎勵系統。</p>
+      <form id="login" hidden>
+        <label for="email">電子郵件</label>
+        <input type="email" id="email" autocomplete="username" required>
+        <label for="password">密碼</label>
+        <input type="password" id="password" autocomplete="current-password" required>
+        <button class="primary" type="submit">登入</button>
+      </form>
+    </section>
+    <div id="dashboard" hidden>
+      <div id="demo" class="demo" hidden>本機示範 · 30 位虛構學生，操作僅儲存在此瀏覽器。</div>
+      <section class="overview" aria-labelledby="overview-title">
+        <div>
+          <h1 id="overview-title">班級總覽</h1>
+          <p id="overview-description">查看學生點數，選取學生即可加點或扣點。</p>
+        </div>
+        <dl class="summary">
+          <div><dt>在班學生</dt><dd id="total-students">0</dd></div>
+          <div><dt>班級總點數</dt><dd id="total-points">0</dd></div>
+        </dl>
+      </section>
+      <div id="roster" class="workspace">
+        <section class="panel roster-panel" aria-labelledby="roster-title">
+          <div class="panel-heading">
+            <div class="group-title">
+              <h2 id="roster-title">學生名單</h2>
+              <span id="roster-count" class="count"></span>
+            </div>
+            <button id="open-add" class="secondary" type="button"><span aria-hidden="true">＋</span> 新增學生</button>
+          </div>
+          <div class="toolbar">
+            <label class="search">
+              <span class="search-icon" aria-hidden="true"></span>
+              <input id="search" type="search" aria-label="搜尋學生姓名或座號" placeholder="搜尋姓名或座號">
+            </label>
+            <button id="select-all" class="quiet" type="button">選取顯示學生</button>
+          </div>
+          <ul id="students" class="student-grid" aria-label="學生名單"></ul>
+          <p id="empty-roster" class="empty" hidden></p>
+        </section>
+        <aside class="panel adjustment" aria-labelledby="adjust-title">
+          <h2 id="adjust-title" tabindex="-1">調整點數</h2>
+          <div class="selection">
+            <p id="selection-count" aria-live="polite">已選 0 位學生</p>
+            <button id="clear-selection" class="quiet" type="button" disabled>清除</button>
+          </div>
+          <ul id="selected-names" class="selected-names" aria-label="已選學生"></ul>
+          <form id="adjust">
+            <fieldset id="adjust-fields">
+              <legend>調整方式</legend>
+              <div class="directions">
+                <label><input type="radio" name="direction" value="1" checked><span>＋ 加點</span></label>
+                <label><input type="radio" name="direction" value="-1"><span>− 扣點</span></label>
+              </div>
+              <label for="points">每人點數</label>
+              <input id="points" type="number" inputmode="numeric" min="1" max="999" step="1" placeholder="輸入點數" required>
+              <label for="reason">原因</label>
+              <textarea id="reason" rows="3" maxlength="120" placeholder="例如：主動協助同學" required></textarea>
+              <button id="apply" class="primary" type="submit" disabled>確認調整</button>
+            </fieldset>
+            <p id="adjust-error" class="error" role="alert" hidden></p>
+          </form>
+        </aside>
+        <button id="mobile-adjust" class="primary mobile-adjust" type="button" hidden></button>
+      </div>
+      <section id="history" class="panel history-panel" aria-labelledby="history-title" hidden>
+        <div class="panel-heading"><h2 id="history-title">最近 100 筆調整</h2></div>
+        <ol id="records" class="records"></ol>
+        <p id="empty-history" class="empty" hidden>目前沒有點數調整紀錄。</p>
+      </section>
+    </div>
+  </main>
+  <dialog id="add-dialog" aria-labelledby="add-title">
+    <form id="add">
+      <h2 id="add-title">新增學生</h2>
+      <label for="seat">座號</label>
+      <input id="seat" type="number" min="1" max="999" step="1" inputmode="numeric" required>
+      <label for="name">姓名</label>
+      <input id="name" type="text" maxlength="40" required>
+      <p id="add-error" class="error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" data-close="add-dialog">取消</button>
+        <button class="primary" type="submit">新增</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="archive-dialog" aria-labelledby="archive-title">
+    <form id="archive">
+      <h2 id="archive-title">移出學生</h2>
+      <p id="archive-description"></p>
+      <p id="archive-error" class="error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" data-close="archive-dialog" autofocus>取消</button>
+        <button class="danger" type="submit">確認移出</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="pet-dialog" class="pet-dialog" aria-labelledby="pet-title">
+    <form id="pet-form">
+      <h2 id="pet-title">選擇寵物</h2>
+      <p id="pet-student" class="pet-student"></p>
+      <fieldset id="pet-fields">
+        <legend>寵物種類</legend>
+        <div id="pet-options" class="pet-options"></div>
+        <div class="pet-growth">
+          <strong>成長階段</strong>
+          <ol id="pet-stages" class="pet-stages" aria-label="寵物成長階段"></ol>
+          <p id="pet-next" class="pet-student" aria-live="polite"></p>
+        </div>
+      </fieldset>
+      <p id="pet-error" class="error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" data-close="pet-dialog">取消</button>
+        <button class="primary" type="submit">儲存寵物</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

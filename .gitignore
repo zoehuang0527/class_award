@@ -1,0 +1,4 @@
+.firebase/
+.firebaserc
+*-debug.log
+.DS_Store

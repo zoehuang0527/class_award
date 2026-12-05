@@ -1,0 +1,46 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isTeacher(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && get(/databases/$(database)/documents/teachers/$(uid)).data.enabled == true;
+    }
+
+    function validStudent() {
+      let data = request.resource.data;
+      let fields = ['name', 'seat', 'points', 'archived'];
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields.concat(['pet']))
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 40
+        && data.seat is int && data.seat >= 1 && data.seat <= 999
+        && data.points is int && data.points >= -1000000000 && data.points <= 1000000000
+        && data.archived is bool
+        && (!('pet' in data) || data.pet in ['fox', 'owl', 'dragon']);
+    }
+
+    match /classrooms/{uid}/students/{studentId} {
+      allow read: if isTeacher(uid);
+      allow create: if isTeacher(uid) && validStudent()
+        && request.resource.data.points == 0 && !request.resource.data.archived;
+      allow update: if isTeacher(uid) && validStudent() && !resource.data.archived
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'points', 'pet'])
+        && (!request.resource.data.archived || resource.data.points == request.resource.data.points);
+    }
+
+    match /classrooms/{uid}/adjustments/{adjustmentId} {
+      allow read: if isTeacher(uid);
+      allow create: if isTeacher(uid) && validAdjustment();
+
+      function validAdjustment() {
+        let data = request.resource.data;
+        let fields = ['reason', 'delta', 'students', 'createdAt'];
+        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
+          && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 120
+          && data.delta is int && data.delta != 0 && data.delta >= -999 && data.delta <= 999
+          && data.students is list && data.students.size() > 0 && data.students.size() <= 100
+          && data.createdAt == request.time;
+      }
+    }
+  }
+}
