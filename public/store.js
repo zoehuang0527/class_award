@@ -5,6 +5,7 @@ const demoKey = 'class-award-demo-v1';
 const sdkBase = 'https://www.gstatic.com/firebasejs/13.4.0';
 
 export const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
+export const centralPortal = Boolean(document.querySelector('script[data-platform="award"]'));
 export const useEmulators = isLocal && new URLSearchParams(location.search).has('emulator');
 
 export function demoStore() {
@@ -105,7 +106,8 @@ export async function firebaseConnection() {
     dbSdk.connectFirestoreEmulator(db, '127.0.0.1', 8080);
   }
   return {
-    login: (email, password) => authSdk.signInWithEmailAndPassword(auth, email, password),
+    login: centralPortal ? () => location.replace('/?platform=award')
+      : (email, password) => authSdk.signInWithEmailAndPassword(auth, email, password),
     logout: () => authSdk.signOut(auth),
     onUser: callback => authSdk.onAuthStateChanged(auth, callback),
     classroom: user => cloudStore(db, dbSdk, user.uid)
@@ -117,12 +119,35 @@ function cloudStore(db, sdk, uid) {
   const adjustments = sdk.collection(db, 'classrooms', uid, 'adjustments');
   const rosterRef = sdk.doc(db, 'classrooms', uid, 'settings', 'roster');
   const growthRef = sdk.doc(db, 'classrooms', uid, 'settings', 'growth');
+  const directory = sdk.collection(db, 'students');
 
-  function changeCloudRoster(changes) {
+  async function sharedStudents() {
+    const snapshot = await sdk.getDocsFromServer(directory);
+    return snapshot.docs.flatMap(doc => {
+      const { name, seat } = doc.data();
+      const number = Number(seat);
+      return typeof name === 'string' && name.trim() && Number.isInteger(number) && number > 0 && number <= 999
+        ? [{ id: doc.id, name, seat: number }]
+        : [];
+    });
+  }
+
+  async function changeCloudRoster(changes) {
+    const directoryBySeat = centralPortal && changes.some(change => change.action === 'add')
+      ? new Map((await sharedStudents()).map(student => [student.seat, student])) : new Map();
     return sdk.runTransaction(db, async transaction => {
       const snapshot = await transaction.get(rosterRef);
       if (!snapshot.exists()) throw new Error('請重新載入班級名單。');
-      transaction.set(rosterRef, changeRoster(snapshot.data(), changes));
+      const resolved = await Promise.all(changes.map(async change => {
+        const profile = directoryBySeat.get(change.seat);
+        if (change.action !== 'add' || profile?.name !== change.name) return change;
+        const current = (await transaction.get(sdk.doc(directory, profile.id))).data();
+        if (!current || current.name !== change.name || Number(current.seat) !== change.seat) {
+          throw new Error('共用名冊剛有異動，請重新確認姓名與座號。');
+        }
+        return { ...change, id: profile.id };
+      }));
+      transaction.set(rosterRef, changeRoster(snapshot.data(), resolved));
     });
   }
 
@@ -146,9 +171,14 @@ function cloudStore(db, sdk, uid) {
         const currentRoster = await sdk.getDocFromServer(rosterRef);
         if (stopped) return;
         if (!currentRoster.exists()) {
+          const shared = centralPortal ? await sharedStudents() : [];
+          const occupied = new Set(entries.filter(student => !student.archived).map(student => student.seat));
+          const known = new Set(entries.map(student => student.id));
+          const start = entries.concat(shared.filter(student => !occupied.has(student.seat) && !known.has(student.id)));
+          if (stopped) return;
           await sdk.runTransaction(db, async transaction => {
             const latest = await transaction.get(rosterRef);
-            if (!latest.exists()) transaction.set(rosterRef, rosterFromStudents(entries));
+            if (!latest.exists()) transaction.set(rosterRef, rosterFromStudents(start));
           });
         }
         if (stopped) return;
@@ -181,6 +211,7 @@ function cloudStore(db, sdk, uid) {
       };
     },
     changeRoster: changeCloudRoster,
+    sharedStudents: centralPortal ? sharedStudents : undefined,
     setGrowth(growth) {
       return sdk.setDoc(growthRef, growth);
     },

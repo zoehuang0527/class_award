@@ -1,4 +1,4 @@
-import { demoStore, firebaseConnection, isLocal, useEmulators } from './store.js';
+import { centralPortal, demoStore, firebaseConnection, isLocal, useEmulators } from './store.js';
 import { petById, pets, petStage, petStages } from './pets.js';
 import { defaultGrowth, validateGrowth } from './classroom.js';
 import { historyCsv, rosterPreview } from './csv.js';
@@ -462,11 +462,39 @@ byId('open-growth').addEventListener('click', () => {
 });
 byId('open-import').addEventListener('click', () => {
   byId('import-form').reset();
+  byId('roster-file').required = true;
+  byId('import-shared-roster').hidden = !store.sharedStudents;
   refreshImport([]);
   setMessage('import-error', '');
   byId('import-dialog').showModal();
 });
+byId('import-shared-roster').addEventListener('click', async () => {
+  const currentSession = session;
+  const button = byId('import-shared-roster');
+  button.disabled = true;
+  byId('roster-file').value = '';
+  byId('roster-file').required = false;
+  refreshImport([]);
+  setMessage('import-error', '');
+  try {
+    const profiles = await store.sharedStudents();
+    if (session !== currentSession || !byId('import-dialog').open || byId('roster-file').files.length) return;
+    const linked = new Set([...students, ...archivedStudents].map(student => student.id));
+    const candidates = profiles.filter(profile => !linked.has(profile.id));
+    if (!candidates.length) {
+      setMessage('import-summary', '共用名冊目前沒有可帶入的新學生。');
+      return;
+    }
+    const rows = ['seat,name', ...candidates.map(({ name, seat }) => seat + ',"' + name.replaceAll('"', '""') + '"')];
+    refreshImport(rosterPreview(rows.join('\n'), students));
+  } catch (error) {
+    if (session === currentSession) setMessage('import-error', errorMessage(error));
+  } finally {
+    button.disabled = false;
+  }
+});
 byId('roster-file').addEventListener('change', async () => {
+  byId('roster-file').required = true;
   const file = byId('roster-file').files[0];
   const currentSession = session;
   refreshImport([]);
@@ -580,7 +608,7 @@ onSubmit('adjust', 'adjust-error', async isCurrent => {
 });
 
 async function start() {
-  if (isLocal && !useEmulators) {
+  if (isLocal && !useEmulators && !centralPortal) {
     connect(demoStore(), true);
     return;
   }
@@ -609,6 +637,8 @@ async function start() {
       byId('login').reset();
       showEntry('正在載入班級', '正在同步學生名單與點數紀錄。');
       connect(firebase.classroom(user));
+    } else if (centralPortal) {
+      location.replace('/?platform=award');
     } else {
       showEntry('教師登入', '使用 Firebase 管理員建立的教師帳號。', true);
     }

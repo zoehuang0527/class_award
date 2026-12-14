@@ -36,6 +36,9 @@ export function changeRoster(roster, changes) {
   const archived = { ...roster.archived };
   for (const { action, id, name, seat, pet } of changes) {
     if (action === 'add') {
+      if (Object.hasOwn(active, id) || Object.hasOwn(archived, id)) {
+        throw new Error('該學生已加入獎勵名單。如已移出，請使用復原。');
+      }
       const fields = studentFields(name, seat);
       checkSeat(active, seat);
       active[id] = fields;

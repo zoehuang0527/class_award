@@ -2,7 +2,11 @@
 
 繁體中文教師介面。總覽依座號顯示學生與目前點數，可搜尋姓名或座號、勾選一位或多位學生，再輸入原因與每人要加扣的整數點數。新增學生從 0 點開始，總覽也可顯示負點數。名單可編輯、移出、復原及透過 CSV 批次匯入。
 
-正式網站部署於 Firebase 專案 `class-915`。 [開啟班級獎勵系統](https://class-915.web.app/)
+正式版由 `class_accounts` 提供 Google 登入、管理員驗證及家長與學生的權限。 [開啟班級獎勵系統](https://class-accounts-zoe-20261206.web.app/?platform=award)
+
+管理員可從權限中心進入獎勵工具。首次開啟會帶入已登錄姓名的共用名冊；日後可從「匯入名單」帶入共用名冊的新學生。獎勵名單的編輯和移出只處理獎勵工具內的資料。家長與學生只能看到管理員已發布、且對應自己綁定學生的獎勵資料。
+
+正式發布時，在 `class_accounts/scripts/platforms.json` 更新獎勵工具的 Git 提交 ID，再依權限中心部署流程發布。舊網址的轉址也由權限中心的發布指令管理。
 
 ## 班級寵物
 
@@ -35,7 +39,7 @@ python3 -m http.server 4173 --bind 127.0.0.1 --directory public
 
 打開 [http://127.0.0.1:4173](http://127.0.0.1:4173)。示範有 30 位虛構學生，異動僅存於此瀏覽器。正式班級會從空白名單開始。
 
-## 設定 Firebase
+## 獨立 Firebase 測試環境
 
 1. 在 [Firebase Console](https://console.firebase.google.com/) 建立專用專案，註冊一個 Web 應用程式並開啟 Hosting。頁面會從 Hosting 讀取公開的 Web 設定。
 2. 在 **Build → Firestore Database** 建立預設的 Cloud Firestore 資料庫，選擇正式模式。
