@@ -1,13 +1,22 @@
 import { demoStore, firebaseConnection, isLocal, useEmulators } from './store.js';
 import { petById, pets, petStage, petStages } from './pets.js';
+import { defaultGrowth, validateGrowth } from './classroom.js';
+import { historyCsv, rosterPreview } from './csv.js';
 
 const byId = id => document.getElementById(id);
 const selected = new Set();
 const number = new Intl.NumberFormat('zh-TW');
-const date = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short' });
+const date = new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Taipei' });
 const maxSelection = 100;
 let students = [];
 let records = [];
+let archivedStudents = [];
+let growth = defaultGrowth;
+let historyPage = 1;
+let studentChange;
+let undoTarget;
+let importRows = [];
+let adjustRequest;
 let archiveTarget;
 let petTarget;
 let store;
@@ -51,7 +60,7 @@ function petSprite(pet, stage) {
 
 function petButton(student) {
   const pet = petById(student.pet);
-  const stage = petStage(student.points);
+  const stage = petStage(student.growthPoints, growth);
   const button = element('button', 'student-pet');
   button.type = 'button';
   button.dataset.stage = String(stage);
@@ -69,10 +78,11 @@ function petButton(student) {
   return button;
 }
 
-function renderPetGrowth(pet, points) {
-  const stageIndex = petStage(points);
-  const steps = petStages.map((stage, index) => {
-    const next = petStages[index + 1];
+function renderPetGrowth(pet, student) {
+  const stageIndex = petStage(student.growthPoints, growth);
+  const stages = petStages.map(stage => ({ ...stage, min: growth[stage.threshold] }));
+  const steps = stages.map((stage, index) => {
+    const next = stages[index + 1];
     const range = index === 0 ? (next.min - 1) + ' 點以下'
       : next ? stage.min + '–' + (next.min - 1) + ' 點' : stage.min + ' 點以上';
     const item = element('li', 'pet-step');
@@ -81,15 +91,16 @@ function renderPetGrowth(pet, points) {
     return item;
   });
   byId('pet-stages').replaceChildren(...steps);
-  const next = petStages[stageIndex + 1];
+  const next = stages[stageIndex + 1];
   byId('pet-next').textContent = next
-    ? '再獲得 ' + number.format(next.min - points) + ' 點即可成為' + next.name + '。'
+    ? '再獲得 ' + number.format(next.min - student.points) + ' 點即可成為' + next.name + '。'
     : '寵物已達到最高階段。';
 }
 
 function renderPetDialog(student, selectedPet) {
-  const stage = petStage(student.points);
-  byId('pet-student').textContent = student.seat + ' 號 ' + student.name + ' · 目前 ' + number.format(student.points) + ' 點';
+  const stage = petStage(student.growthPoints, growth);
+  const highest = growth.regress ? '' : ' · 曾達 ' + number.format(student.growthPoints) + ' 點';
+  byId('pet-student').textContent = student.seat + ' 號 ' + student.name + ' · 目前 ' + number.format(student.points) + ' 點' + highest;
   const choices = pets.map(pet => {
     const label = element('label', 'pet-option');
     const input = document.createElement('input');
@@ -98,7 +109,7 @@ function renderPetDialog(student, selectedPet) {
     input.value = pet.id;
     input.checked = pet.id === selectedPet;
     input.addEventListener('change', () => {
-      if (input.checked) renderPetGrowth(pet, student.points);
+      if (input.checked) renderPetGrowth(pet, student);
     });
     const preview = element('span', 'pet-option-preview');
     preview.append(petSprite(pet, stage), element('span', '', pet.name));
@@ -106,7 +117,7 @@ function renderPetDialog(student, selectedPet) {
     return label;
   });
   byId('pet-options').replaceChildren(...choices);
-  renderPetGrowth(petById(selectedPet), student.points);
+  renderPetGrowth(petById(selectedPet), student);
 }
 
 function studentCard(student) {
@@ -141,7 +152,13 @@ function studentCard(student) {
     else selected.delete(student.id);
     renderSelection();
   });
-  item.append(label, archive, petButton(student));
+  const edit = element('button', 'archive-button edit-button', '編輯');
+  edit.type = 'button';
+  edit.setAttribute('aria-label', '編輯 ' + student.seat + ' 號 ' + student.name);
+  edit.addEventListener('click', () => openStudentEditor('edit', student));
+  const actions = element('div', 'student-actions');
+  actions.append(edit, archive);
+  item.append(label, actions, petButton(student));
   return item;
 }
 
@@ -171,7 +188,7 @@ function renderSelection() {
     const check = card.querySelector('input');
     check.checked = selected.has(card.dataset.id);
     check.disabled = adjusting || (!check.checked && selected.size >= maxSelection);
-    card.querySelector('.archive-button').disabled = adjusting;
+    for (const button of card.querySelectorAll('.student-actions button')) button.disabled = adjusting;
   }
   const names = students.filter(student => selected.has(student.id));
   const chips = names.slice(0, 8).map(student => element('li', 'chip', student.seat + ' 號 ' + student.name));
@@ -179,17 +196,107 @@ function renderSelection() {
   byId('selected-names').replaceChildren(...chips);
 }
 
+const historyPageSize = 20;
+
+function filteredHistory() {
+  const startValue = byId('history-start').value;
+  const endValue = byId('history-end').value;
+  const invalid = !!(startValue && endValue && startValue > endValue);
+  setMessage('history-error', invalid ? '結束日期須在起始日期當天或之後。' : '');
+  if (invalid) return [];
+  const start = startValue ? Date.parse(startValue + 'T00:00:00+08:00') : -Infinity;
+  const end = endValue ? Date.parse(endValue + 'T00:00:00+08:00') + 86400000 : Infinity;
+  return records.filter(record => record.createdAt >= start && record.createdAt < end);
+}
+
 function renderHistory() {
-  byId('empty-history').hidden = records.length > 0;
-  byId('records').replaceChildren(...records.map(record => {
+  const filtered = filteredHistory();
+  const pages = Math.max(1, Math.ceil(filtered.length / historyPageSize));
+  historyPage = Math.min(historyPage, pages);
+  const offset = (historyPage - 1) * historyPageSize;
+  byId('history-pagination').hidden = !filtered.length;
+  byId('history-prev').disabled = historyPage === 1;
+  byId('history-next').disabled = historyPage === pages;
+  byId('export-history').disabled = !filtered.length;
+  byId('history-page').textContent = '第 ' + historyPage + ' / ' + pages + ' 頁 · ' + filtered.length + ' 筆';
+  setMessage('empty-history', filtered.length ? '' : records.length ? '這段日期沒有調整紀錄。' : '目前沒有點數調整紀錄。');
+  byId('records').replaceChildren(...filtered.slice(offset, offset + historyPageSize).map(record => {
     const entry = element('li', 'record');
     const score = element('span', 'record-score', (record.delta > 0 ? '+' : '−') + Math.abs(record.delta) + ' 點');
     score.classList.toggle('negative', record.delta < 0);
     const details = element('div', 'record-details');
     const names = record.students.map(student => student.seat + ' 號 ' + student.name).join('、');
-    details.append(element('strong', '', record.reason), element('p', '', record.students.length + ' 位學生 · ' + names));
-    entry.append(score, details, element('time', '', date.format(record.createdAt)));
+    const reason = record.undoOf ? '撤銷 · ' + record.reason : record.reason;
+    details.append(element('strong', '', reason), element('p', '', record.students.length + ' 位學生 · ' + names));
+    const actions = element('div', 'record-actions');
+    actions.append(element('time', '', date.format(record.createdAt)));
+    if (record.undone) {
+      actions.append(element('span', 'count', '已撤銷'));
+    } else if (!record.undoOf) {
+      const undo = element('button', 'quiet', '撤銷');
+      undo.type = 'button';
+      undo.setAttribute('aria-label', '撤銷「' + record.reason + '」');
+      undo.addEventListener('click', () => {
+        undoTarget = record;
+        setMessage('undo-error', '');
+        byId('undo-description').textContent = '撤銷「' + record.reason + '」的 ' + record.students.length
+          + ' 位學生點數調整？系統會新增一筆反向調整並保留原始紀錄。';
+        byId('undo-dialog').showModal();
+      });
+      actions.append(undo);
+    }
+    entry.append(score, details, actions);
     return entry;
+  }));
+}
+
+function renderArchived() {
+  byId('empty-archived').hidden = !!archivedStudents.length;
+  byId('archived-list').replaceChildren(...archivedStudents.map(student => {
+    const row = element('li', 'management-row');
+    const label = student.seat + ' 號 ' + student.name;
+    const restore = element('button', 'secondary', '復原');
+    restore.type = 'button';
+    restore.setAttribute('aria-label', '復原 ' + label);
+    restore.addEventListener('click', () => {
+      byId('archived-dialog').close();
+      openStudentEditor('restore', student);
+    });
+    row.append(element('span', '', label + ' · ' + number.format(student.points) + ' 點'), restore);
+    return row;
+  }));
+}
+
+function openStudentEditor(action, student) {
+  const occupied = new Set(students.map(entry => entry.seat));
+  const available = Array.from({ length: 999 }, (_, index) => index + 1).find(seat => !occupied.has(seat));
+  const title = { add: '新增學生', edit: '編輯學生', restore: '復原學生' }[action];
+  studentChange = { action, id: student?.id };
+  byId('add').reset();
+  byId('add-title').textContent = title;
+  byId('student-submit').textContent = { add: '新增', edit: '儲存', restore: '復原' }[action];
+  byId('name').readOnly = action === 'restore';
+  byId('name').value = student?.name ?? '';
+  // Keep the old seat available for review even if it is now occupied.
+  byId('seat').value = student?.seat ?? available ?? '';
+  setMessage('add-error', action === 'restore' && occupied.has(student.seat) ? '原座號已有人使用，請輸入新座號。' : '');
+  byId('add-dialog').showModal();
+  byId(action === 'restore' ? 'seat' : 'name').focus();
+}
+
+function refreshImport(rows) {
+  importRows = rows;
+  const invalid = rows.filter(row => row.issue).length;
+  byId('confirm-import').disabled = !rows.length || !!invalid;
+  byId('import-preview').hidden = !rows.length;
+  byId('import-summary').textContent = rows.length
+    ? (rows.length - invalid) + ' 位可匯入' + (invalid ? ' · ' + invalid + ' 筆需先修正' : '')
+    : '';
+  byId('import-rows').replaceChildren(...rows.map(({ line, seat, name, issue }) => {
+    const row = document.createElement('tr');
+    row.append(element('td', '', line), element('td', '', seat), element('td', '', name),
+      element('td', issue ? 'error' : '', issue || '可匯入'));
+    return row;
   }));
 }
 
@@ -219,24 +326,21 @@ function showEntry(title, message, login = false) {
 function connect(storeToUse, demo = false) {
   const currentSession = ++session;
   store = storeToUse;
-  let studentsReady = false;
-  let historyReady = false;
-  function showDashboard() {
-    if (!studentsReady || !historyReady || currentSession !== session) return;
-    byId('entry').hidden = true;
-    byId('dashboard').hidden = false;
-    byId('nav').hidden = false;
-    byId('demo').hidden = !demo;
-  }
   stopListening = store.subscribe(
-    roster => {
+    data => {
       if (currentSession !== session) return;
-      students = roster.sort((a, b) => a.seat - b.seat || a.name.localeCompare(b.name, 'zh-TW'));
+      const bySeat = (a, b) => a.seat - b.seat || a.name.localeCompare(b.name, 'zh-TW');
+      students = data.students.sort(bySeat);
+      archivedStudents = data.archived.sort(bySeat);
+      records = data.records;
+      growth = data.growth;
       const active = new Set(students.map(student => student.id));
       for (const id of selected) {
         if (!active.has(id)) selected.delete(id);
       }
       renderRoster();
+      renderHistory();
+      if (byId('archived-dialog').open) renderArchived();
       if (byId('pet-dialog').open) {
         const student = students.find(student => student.id === petTarget);
         if (student) {
@@ -244,15 +348,10 @@ function connect(storeToUse, demo = false) {
           renderPetDialog(student, chosen ?? petById(student.pet).id);
         }
       }
-      studentsReady = true;
-      showDashboard();
-    },
-    history => {
-      if (currentSession !== session) return;
-      records = history;
-      renderHistory();
-      historyReady = true;
-      showDashboard();
+      byId('entry').hidden = true;
+      byId('dashboard').hidden = false;
+      byId('nav').hidden = false;
+      byId('demo').hidden = !demo;
     },
     error => {
       if (currentSession !== session) return;
@@ -272,11 +371,17 @@ function disconnect() {
   store = undefined;
   students = [];
   records = [];
+  archivedStudents = [];
+  growth = defaultGrowth;
+  historyPage = 1;
+  adjustRequest = undefined;
+  refreshImport([]);
+  for (const id of ['history-start', 'history-end']) byId(id).value = '';
   selected.clear();
   clearTimeout(toastTimer);
   setMessage('toast', '');
-  for (const id of ['add', 'archive', 'adjust', 'pet-form']) byId(id).reset();
-  for (const id of ['add-dialog', 'archive-dialog', 'pet-dialog']) byId(id).close();
+  for (const id of ['add', 'archive', 'adjust', 'pet-form', 'undo-form', 'import-form', 'growth-form']) byId(id).reset();
+  for (const id of ['add-dialog', 'archive-dialog', 'pet-dialog', 'undo-dialog', 'import-dialog', 'growth-dialog', 'archived-dialog']) byId(id).close();
   byId('search').value = '';
   setMessage('adjust-error', '');
   renderRoster();
@@ -313,7 +418,7 @@ function onSubmit(id, errorId, action) {
       dialog?.removeEventListener('cancel', cancel);
       if (close) close.disabled = false;
       delete form.dataset.busy;
-      submit.disabled = false;
+      submit.disabled = id === 'import-form' && (!importRows.length || importRows.some(row => row.issue));
       renderSelection();
     }
   });
@@ -344,14 +449,57 @@ byId('select-all').addEventListener('click', () => {
   }
   renderSelection();
 });
-byId('open-add').addEventListener('click', () => {
-  const seats = new Set(students.map(student => student.seat));
-  const available = Array.from({ length: 999 }, (_, index) => index + 1).find(seat => !seats.has(seat));
-  byId('add').reset();
-  byId('seat').value = available ?? '';
-  setMessage('add-error', '');
-  byId('add-dialog').showModal();
-  byId('name').focus();
+byId('open-add').addEventListener('click', () => openStudentEditor('add'));
+byId('open-archived').addEventListener('click', () => {
+  renderArchived();
+  byId('archived-dialog').showModal();
+});
+byId('open-growth').addEventListener('click', () => {
+  for (const field of ['juvenile', 'adult', 'guardian']) byId(field).value = growth[field];
+  byId('regress').checked = growth.regress;
+  setMessage('growth-error', '');
+  byId('growth-dialog').showModal();
+});
+byId('open-import').addEventListener('click', () => {
+  byId('import-form').reset();
+  refreshImport([]);
+  setMessage('import-error', '');
+  byId('import-dialog').showModal();
+});
+byId('roster-file').addEventListener('change', async () => {
+  const file = byId('roster-file').files[0];
+  const currentSession = session;
+  refreshImport([]);
+  setMessage('import-error', '');
+  if (!file) return;
+  try {
+    if (file.size > 256000) throw new Error('CSV 檔案須小於 256 KB。');
+    const source = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+    if (currentSession === session && file === byId('roster-file').files[0]) refreshImport(rosterPreview(source, students));
+  } catch (error) {
+    if (currentSession !== session || file !== byId('roster-file').files[0]) return;
+    setMessage('import-error', error instanceof TypeError ? '請將 CSV 存成 UTF-8 格式。' : error.message);
+  }
+});
+
+for (const id of ['history-start', 'history-end']) byId(id).addEventListener('change', () => {
+  historyPage = 1;
+  renderHistory();
+});
+byId('clear-dates').addEventListener('click', () => {
+  for (const id of ['history-start', 'history-end']) byId(id).value = '';
+  historyPage = 1;
+  renderHistory();
+});
+byId('history-prev').addEventListener('click', () => { historyPage -= 1; renderHistory(); });
+byId('history-next').addEventListener('click', () => { historyPage += 1; renderHistory(); });
+byId('export-history').addEventListener('click', () => {
+  const href = URL.createObjectURL(new Blob([historyCsv(filteredHistory())], { type: 'text/csv;charset=utf-8' }));
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = '班級點數紀錄.csv';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(href), 1000);
 });
 for (const button of document.querySelectorAll('[data-close]')) {
   button.addEventListener('click', () => byId(button.dataset.close).close());
@@ -360,16 +508,15 @@ for (const button of document.querySelectorAll('[data-close]')) {
 onSubmit('add', 'add-error', async isCurrent => {
   const name = byId('name').value.trim();
   const seat = byId('seat').valueAsNumber;
-  if (!name) throw new Error('請輸入學生姓名。');
-  if (!Number.isInteger(seat) || seat < 1 || seat > 999) throw new Error('請輸入 1 至 999 的整數座號。');
-  await store.add(name, seat);
+  const { action, id } = studentChange;
+  await store.changeRoster([{ action, id: id ?? crypto.randomUUID(), name, seat }]);
   if (!isCurrent()) return;
   byId('add-dialog').close();
-  notify('已新增 ' + name + '。');
+  notify({ add: '已新增 ', edit: '已更新 ', restore: '已復原 ' }[action] + name + '。');
 });
 onSubmit('archive', 'archive-error', async isCurrent => {
   const { id, name } = archiveTarget;
-  await store.archive(id);
+  await store.changeRoster([{ action: 'archive', id }]);
   if (!isCurrent()) return;
   byId('archive-dialog').close();
   notify('已將 ' + name + ' 移出名單。');
@@ -378,11 +525,32 @@ onSubmit('pet-form', 'pet-error', async isCurrent => {
   const student = students.find(student => student.id === petTarget);
   if (!student) throw new Error('這位學生已移出名單。');
   const pet = petById(new FormData(byId('pet-form')).get('pet'));
-  await store.setPet(student.id, pet.id);
+  await store.changeRoster([{ action: 'pet', id: student.id, pet: pet.id }]);
   if (!isCurrent()) return;
   byId('pet-dialog').close();
   byId('students').querySelector('[data-id="' + CSS.escape(student.id) + '"] .student-pet')?.focus();
   notify('已為 ' + student.name + ' 選擇' + pet.name + '。');
+});
+onSubmit('import-form', 'import-error', async isCurrent => {
+  if (!importRows.length || importRows.some(row => row.issue)) throw new Error('請先修正名單預覽中的問題。');
+  const changes = importRows.map(({ name, seat }) => ({ action: 'add', id: crypto.randomUUID(), name, seat }));
+  await store.changeRoster(changes);
+  if (!isCurrent()) return;
+  byId('import-dialog').close();
+  notify('已匯入 ' + changes.length + ' 位學生。');
+});
+onSubmit('growth-form', 'growth-error', async isCurrent => {
+  const next = Object.fromEntries(['juvenile', 'adult', 'guardian'].map(key => [key, byId(key).valueAsNumber]));
+  await store.setGrowth(validateGrowth({ ...next, regress: byId('regress').checked }));
+  if (!isCurrent()) return;
+  byId('growth-dialog').close();
+  notify('已儲存寵物成長設定。');
+});
+onSubmit('undo-form', 'undo-error', async isCurrent => {
+  await store.undo(undoTarget.id);
+  if (!isCurrent()) return;
+  byId('undo-dialog').close();
+  notify('已撤銷這批調整。');
 });
 onSubmit('adjust', 'adjust-error', async isCurrent => {
   const ids = students.filter(student => selected.has(student.id)).map(student => student.id);
@@ -396,8 +564,12 @@ onSubmit('adjust', 'adjust-error', async isCurrent => {
   byId('adjust-fields').disabled = true;
   renderSelection();
   try {
-    await store.adjust(ids, points * direction, reason);
+    const delta = points * direction;
+    const input = JSON.stringify([ids.toSorted(), delta, reason]);
+    if (adjustRequest?.input !== input) adjustRequest = { input, id: crypto.randomUUID() };
+    await store.adjust(adjustRequest.id, ids, delta, reason);
     if (!isCurrent()) return;
+    adjustRequest = undefined;
     selected.clear();
     byId('adjust').reset();
     notify('已為 ' + ids.length + ' 位學生各' + (direction > 0 ? '加' : '扣') + ' ' + points + ' 點。');

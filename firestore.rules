@@ -7,40 +7,85 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/teachers/$(uid)).data.enabled == true;
     }
 
-    function validStudent() {
-      let data = request.resource.data;
-      let fields = ['name', 'seat', 'points', 'archived'];
-      return data.keys().hasAll(fields)
-        && data.keys().hasOnly(fields.concat(['pet']))
-        && data.name is string && data.name.size() > 0 && data.name.size() <= 40
-        && data.seat is int && data.seat >= 1 && data.seat <= 999
-        && data.points is int && data.points >= -1000000000 && data.points <= 1000000000
-        && data.archived is bool
-        && (!('pet' in data) || data.pet in ['fox', 'owl', 'dragon']);
+    function fields(data, keys) {
+      return data.keys().hasAll(keys) && data.keys().hasOnly(keys);
     }
 
+    // The previous balance is a read-only starting point for the ledger.
     match /classrooms/{uid}/students/{studentId} {
       allow read: if isTeacher(uid);
-      allow create: if isTeacher(uid) && validStudent()
-        && request.resource.data.points == 0 && !request.resource.data.archived;
-      allow update: if isTeacher(uid) && validStudent() && !resource.data.archived
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['archived', 'points', 'pet'])
-        && (!request.resource.data.archived || resource.data.points == request.resource.data.points);
+    }
+
+    match /classrooms/{uid}/settings/roster {
+      function validRoster() {
+        let roster = request.resource.data;
+        return fields(roster, ['active', 'archived'])
+          && roster.active is map && roster.active.size() <= 999
+          && roster.archived is map
+          && !roster.active.keys().hasAny(roster.archived.keys());
+      }
+
+      allow read: if isTeacher(uid);
+      allow create: if isTeacher(uid) && validRoster();
+      allow update: if isTeacher(uid) && validRoster()
+        && request.resource.data.active.keys().concat(request.resource.data.archived.keys())
+          .hasAll(resource.data.active.keys().concat(resource.data.archived.keys()));
+    }
+
+    match /classrooms/{uid}/settings/growth {
+      function validGrowth() {
+        let data = request.resource.data;
+        return fields(data, ['juvenile', 'adult', 'guardian', 'regress'])
+          && data.juvenile is int && data.adult is int && data.guardian is int
+          && data.juvenile > 0 && data.juvenile < data.adult && data.adult < data.guardian
+          && data.guardian <= 1000000000 && data.regress is bool;
+      }
+      allow read: if isTeacher(uid);
+      allow create, update: if isTeacher(uid) && validGrowth();
     }
 
     match /classrooms/{uid}/adjustments/{adjustmentId} {
-      allow read: if isTeacher(uid);
-      allow create: if isTeacher(uid) && validAdjustment();
-
-      function validAdjustment() {
-        let data = request.resource.data;
-        let fields = ['reason', 'delta', 'students', 'createdAt'];
-        return data.keys().hasAll(fields) && data.keys().hasOnly(fields)
-          && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 120
-          && data.delta is int && data.delta != 0 && data.delta >= -999 && data.delta <= 999
-          && data.students is list && data.students.size() > 0 && data.students.size() <= 100
-          && data.createdAt == request.time;
+      function eventFields() {
+        return ['version', 'delta', 'reason', 'createdAt'];
       }
+
+      function validEvent() {
+        let data = request.resource.data;
+        return data.version == 2 && data.createdAt == request.time
+          && data.delta is int && data.delta != 0 && data.delta >= -999 && data.delta <= 999
+          && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 120;
+      }
+
+      function regularAdjustment() {
+        let data = request.resource.data;
+        let active = get(/databases/$(database)/documents/classrooms/$(uid)/settings/roster).data.active;
+        return adjustmentId.matches('[0-9a-f-]{36}')
+          && fields(data, eventFields().concat(['participants']))
+          && data.participants is map && data.participants.size() > 0 && data.participants.size() <= 100
+          && data.participants.keys().hasOnly(active.keys())
+          && active.diff(data.participants).changedKeys().size() == 0;
+      }
+
+      function matchesOriginal(data, original) {
+        return !('undoOf' in original) && data.delta == -original.delta && data.reason == original.reason
+          && (('participants' in original
+            && fields(data, eventFields().concat(['undoOf', 'participants']))
+            && data.participants == original.participants)
+          || ('students' in original
+            && fields(data, eventFields().concat(['undoOf', 'students']))
+            && data.students == original.students));
+      }
+
+      function reversal() {
+        let data = request.resource.data;
+        return data.undoOf is string && data.undoOf.matches('[0-9A-Za-z_-]{1,120}')
+          && adjustmentId == 'undo-' + data.undoOf
+          && matchesOriginal(data, get(/databases/$(database)/documents/classrooms/$(uid)/adjustments/$(data.undoOf)).data);
+      }
+
+      allow read: if isTeacher(uid);
+      allow create: if isTeacher(uid) && validEvent()
+        && ('undoOf' in request.resource.data ? reversal() : regularAdjustment());
     }
   }
 }

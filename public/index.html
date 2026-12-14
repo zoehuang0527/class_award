@@ -53,6 +53,11 @@
             </div>
             <button id="open-add" class="secondary" type="button"><span aria-hidden="true">＋</span> 新增學生</button>
           </div>
+          <div class="roster-tools">
+            <button id="open-import" class="quiet" type="button">匯入名單</button>
+            <button id="open-archived" class="quiet" type="button">已移出學生</button>
+            <button id="open-growth" class="quiet" type="button">寵物成長設定</button>
+          </div>
           <div class="toolbar">
             <label class="search">
               <span class="search-icon" aria-hidden="true"></span>
@@ -89,9 +94,23 @@
         <button id="mobile-adjust" class="primary mobile-adjust" type="button" hidden></button>
       </div>
       <section id="history" class="panel history-panel" aria-labelledby="history-title" hidden>
-        <div class="panel-heading"><h2 id="history-title">最近 100 筆調整</h2></div>
+        <div class="panel-heading">
+          <h2 id="history-title">調整紀錄</h2>
+          <button id="export-history" class="secondary" type="button">匯出 CSV</button>
+        </div>
+        <div class="history-filters" aria-label="依台灣日期篩選">
+          <label>起始日期<input type="date" id="history-start"></label>
+          <label>結束日期<input type="date" id="history-end"></label>
+          <button id="clear-dates" class="quiet" type="button">清除日期</button>
+        </div>
+        <p class="error" id="history-error" role="alert" hidden></p>
         <ol id="records" class="records"></ol>
-        <p id="empty-history" class="empty" hidden>目前沒有點數調整紀錄。</p>
+        <p id="empty-history" class="empty" hidden></p>
+        <div id="history-pagination" class="history-pagination" hidden>
+          <button id="history-prev" class="secondary" type="button">上一頁</button>
+          <span id="history-page" role="status"></span>
+          <button id="history-next" class="secondary" type="button">下一頁</button>
+        </div>
       </section>
     </div>
   </main>
@@ -105,7 +124,7 @@
       <p id="add-error" class="error" role="alert" hidden></p>
       <div class="dialog-actions">
         <button class="secondary" type="button" data-close="add-dialog">取消</button>
-        <button class="primary" type="submit">新增</button>
+        <button id="student-submit" class="primary" type="submit">新增</button>
       </div>
     </form>
   </dialog>
@@ -117,6 +136,64 @@
       <div class="dialog-actions">
         <button class="secondary" type="button" data-close="archive-dialog" autofocus>取消</button>
         <button class="danger" type="submit">確認移出</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="archived-dialog" aria-labelledby="archived-title">
+    <h2 id="archived-title">已移出學生</h2>
+    <ul id="archived-list" class="management-list"></ul>
+    <p id="empty-archived" class="empty" hidden>目前沒有移出過的學生。</p>
+    <div class="dialog-actions">
+      <button class="secondary" type="button" data-close="archived-dialog">關閉</button>
+    </div>
+  </dialog>
+  <dialog id="undo-dialog" aria-labelledby="undo-title">
+    <form id="undo-form">
+      <h2 id="undo-title">撤銷點數調整</h2>
+      <p id="undo-description"></p>
+      <p class="error" id="undo-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" data-close="undo-dialog" autofocus>取消</button>
+        <button class="danger" type="submit">確認撤銷</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="import-dialog" class="wide-dialog" aria-labelledby="import-title">
+    <form id="import-form">
+      <h2 id="import-title">匯入學生名單</h2>
+      <p>請選擇 UTF-8 CSV，第一列為「座號,姓名」。確認預覽後再匯入。</p>
+      <label for="roster-file">CSV 檔案</label>
+      <input type="file" id="roster-file" accept=".csv,text/csv" required>
+      <p id="import-summary" role="status"></p>
+      <div id="import-preview" class="import-preview" hidden>
+        <table aria-label="名單預覽">
+          <thead><tr><th scope="col">列</th><th scope="col">座號</th><th scope="col">姓名</th><th scope="col">狀態</th></tr></thead>
+          <tbody id="import-rows"></tbody>
+        </table>
+      </div>
+      <p class="error" id="import-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" data-close="import-dialog">取消</button>
+        <button id="confirm-import" class="primary" type="submit" disabled>匯入名單</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="growth-dialog" aria-labelledby="growth-title">
+    <form id="growth-form">
+      <h2 id="growth-title">寵物成長設定</h2>
+      <p>設定每一階的最低點數，套用到全班寵物。</p>
+      <label for="juvenile">幼年門檻</label>
+      <input type="number" id="juvenile" min="1" max="1000000000" step="1" required>
+      <label for="adult">成熟門檻</label>
+      <input type="number" id="adult" min="1" max="1000000000" step="1" required>
+      <label for="guardian">守護者門檻</label>
+      <input type="number" id="guardian" min="1" max="1000000000" step="1" required>
+      <label class="checkbox-label"><input type="checkbox" id="regress">扣點跨過門檻時退階</label>
+      <p class="pet-student">取消勾選時，寵物外觀以曾達到的最高點數計算。</p>
+      <p class="error" id="growth-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button class="secondary" type="button" data-close="growth-dialog">取消</button>
+        <button class="primary" type="submit">儲存設定</button>
       </div>
     </form>
   </dialog>

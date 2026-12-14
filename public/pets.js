@@ -5,16 +5,16 @@ export const pets = [
 ];
 
 export const petStages = [
-  { name: '寶寶', min: null },
-  { name: '幼年', min: 10 },
-  { name: '成熟', min: 20 },
-  { name: '守護者', min: 30 }
+  { name: '寶寶' },
+  { name: '幼年', threshold: 'juvenile' },
+  { name: '成熟', threshold: 'adult' },
+  { name: '守護者', threshold: 'guardian' }
 ];
 
 export function petById(id) {
   return pets.find(pet => pet.id === id) ?? pets[0];
 }
 
-export function petStage(points) {
-  return petStages.findLastIndex(stage => stage.min === null || points >= stage.min);
+export function petStage(points, growth) {
+  return petStages.findLastIndex(stage => !stage.threshold || points >= growth[stage.threshold]);
 }

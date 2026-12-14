@@ -286,3 +286,30 @@ dialog p { line-height: 1.6; overflow-wrap: anywhere; }
   .pet-dialog { padding: .9rem; }
   .pet-stages { gap: .2rem; }
 }
+
+.roster-tools, .history-filters, .history-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+}
+.roster-tools { margin-bottom: .65rem; }
+.roster-tools button { border: 1px solid var(--border); }
+.student-actions { display: grid; }
+.student-actions button { border-radius: 0; min-height: 30px; }
+.student-actions .edit-button:hover { color: var(--green-dark); background: var(--mint); }
+.history-filters { align-items: end; margin-bottom: .75rem; }
+.history-filters label { display: grid; gap: .25rem; font-size: .875rem; }
+.history-pagination { justify-content: center; margin-top: 1rem; }
+.record-actions { display: grid; justify-items: end; gap: .3rem; }
+.record-actions .count { white-space: nowrap; }
+@media (max-width: 450px) {
+  .record-actions { grid-column: 2; justify-items: start; }
+}
+.management-list { list-style: none; padding: 0; max-height: 55vh; overflow: auto; }
+.management-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .5rem 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.wide-dialog { width: min(635px, calc(100% - 2rem)); }
+.import-preview { max-height: 45vh; overflow: auto; }
+.import-preview table { width: 100%; border-collapse: collapse; font-size: .875rem; text-align: left; }
+.import-preview th, .import-preview td { padding: .4rem .5rem; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.checkbox-label { display: flex; align-items: center; gap: .4rem; margin-top: .5rem; }

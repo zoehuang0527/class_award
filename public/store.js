@@ -1,4 +1,5 @@
-import { petById, pets } from './pets.js';
+import { pets } from './pets.js';
+import { adjustmentPayload, changeRoster, classroomSnapshot, defaultGrowth, reverseAdjustment, rosterFromStudents } from './classroom.js';
 
 const demoKey = 'class-award-demo-v1';
 const sdkBase = 'https://www.gstatic.com/firebasejs/13.4.0';
@@ -21,18 +22,26 @@ export function demoStore() {
     })),
     records: []
   };
-  const read = () => JSON.parse(localStorage.getItem(demoKey)) ?? sample;
+  const read = () => {
+    const data = JSON.parse(localStorage.getItem(demoKey)) ?? sample;
+    if (data.roster) return data;
+    return {
+      roster: rosterFromStudents(data.students),
+      base: data.students.map(student => [student.id, student.points]),
+      records: data.records.map((record, index) => ({ ...record, id: 'legacy-' + index })),
+      growth: defaultGrowth
+    };
+  };
   let publish;
   function save(data) {
     localStorage.setItem(demoKey, JSON.stringify(data));
     publish();
   }
   return {
-    subscribe(onStudents, onHistory) {
+    subscribe(onClassroom) {
       publish = () => {
-        const { students, records } = read();
-        onStudents(students.filter(student => !student.archived));
-        onHistory(records.slice(0, 100));
+        const { roster, base, records, growth } = read();
+        onClassroom(classroomSnapshot(roster, base, records, growth));
       };
       const sync = event => {
         if (event.key === demoKey || event.key === null) publish();
@@ -41,44 +50,28 @@ export function demoStore() {
       publish();
       return () => window.removeEventListener('storage', sync);
     },
-    async add(name, seat) {
+    async changeRoster(changes) {
       const data = read();
-      save({ ...data, students: [...data.students, { id: crypto.randomUUID(), name, seat, points: 0, archived: false }] });
+      save({ ...data, roster: changeRoster(data.roster, changes) });
     },
-    async archive(id) {
-      const data = read();
-      save({ ...data, students: data.students.map(student => student.id === id ? { ...student, archived: true } : student) });
+    async setGrowth(growth) {
+      save({ ...read(), growth });
     },
-    async setPet(id, petId) {
+    async adjust(id, ids, delta, reason) {
       const data = read();
-      const student = data.students.find(student => student.id === id && !student.archived);
-      if (!student) throw new Error('這位學生已移出名單。');
-      save({ ...data, students: data.students.map(student => student.id === id ? { ...student, pet: petById(petId).id } : student) });
+      if (data.records.some(record => record.id === id)) return;
+      const record = adjustmentPayload(data.roster, ids, delta, reason);
+      save({ ...data, records: [{ ...record, id, createdAt: Date.now() }, ...data.records] });
     },
-    async adjust(ids, delta, reason) {
+    async undo(id) {
       const data = read();
-      const students = ids.map(id => data.students.find(student => student.id === id));
-      validateAdjustment(students, delta);
-      const record = { delta, reason, students: students.map(studentIdentity), createdAt: Date.now() };
-      save({
-        students: data.students.map(student => ids.includes(student.id) ? { ...student, points: student.points + delta } : student),
-        records: [record, ...data.records]
-      });
+      const undoId = 'undo-' + id;
+      if (data.records.some(record => record.id === undoId)) return;
+      const original = data.records.find(record => record.id === id);
+      if (!original) throw new Error('找不到原始紀錄。');
+      save({ ...data, records: [{ ...reverseAdjustment(original), id: undoId, createdAt: Date.now() }, ...data.records] });
     }
   };
-}
-
-function studentIdentity({ id, name, seat }) {
-  return { id, name, seat };
-}
-
-function validateAdjustment(students, delta) {
-  if (students.some(student => !student || student.archived)) {
-    throw new Error('名單已變更，請重新選取學生。');
-  }
-  if (students.some(student => Math.abs(student.points + delta) > 1000000000)) {
-    throw new Error('調整後的點數超出可儲存的範圍。');
-  }
 }
 
 async function loadConfig() {
@@ -120,53 +113,93 @@ export async function firebaseConnection() {
 }
 
 function cloudStore(db, sdk, uid) {
-  const students = sdk.collection(db, 'classrooms', uid, 'students');
+  const legacyStudents = sdk.collection(db, 'classrooms', uid, 'students');
   const adjustments = sdk.collection(db, 'classrooms', uid, 'adjustments');
+  const rosterRef = sdk.doc(db, 'classrooms', uid, 'settings', 'roster');
+  const growthRef = sdk.doc(db, 'classrooms', uid, 'settings', 'growth');
+
+  function changeCloudRoster(changes) {
+    return sdk.runTransaction(db, async transaction => {
+      const snapshot = await transaction.get(rosterRef);
+      if (!snapshot.exists()) throw new Error('請重新載入班級名單。');
+      transaction.set(rosterRef, changeRoster(snapshot.data(), changes));
+    });
+  }
+
   return {
-    subscribe(onStudents, onHistory, onError) {
-      const stopStudents = sdk.onSnapshot(
-        sdk.query(students, sdk.where('archived', '==', false)),
-        snapshot => onStudents(snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }))),
-        onError
-      );
-      const stopHistory = sdk.onSnapshot(
-        sdk.query(adjustments, sdk.orderBy('createdAt', 'desc'), sdk.limit(100)),
-        snapshot => onHistory(snapshot.docs.map(doc => {
-          const record = doc.data({ serverTimestamps: 'estimate' });
-          return { ...record, createdAt: record.createdAt.toMillis() };
-        })),
-        onError
-      );
+    subscribe(onClassroom, onError) {
+      let base, roster, growth, records;
+      let stopped = false;
+      const unsubscribe = [];
+      const publish = () => {
+        if (!stopped && base && roster && growth && records) {
+          onClassroom(classroomSnapshot(roster, base, records, growth));
+        }
+      };
+      // The old documents are immutable, so initializing roster metadata can safely
+      // be retried once or started from several tabs at the same time.
+      const initialize = async () => {
+        const old = await sdk.getDocsFromServer(legacyStudents);
+        if (stopped) return;
+        const entries = old.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+        base = entries.map(({ id, points }) => [id, points]);
+        const currentRoster = await sdk.getDocFromServer(rosterRef);
+        if (stopped) return;
+        if (!currentRoster.exists()) {
+          await sdk.runTransaction(db, async transaction => {
+            const latest = await transaction.get(rosterRef);
+            if (!latest.exists()) transaction.set(rosterRef, rosterFromStudents(entries));
+          });
+        }
+        if (stopped) return;
+
+        const watch = (query, callback) => unsubscribe.push(sdk.onSnapshot(
+          query, { includeMetadataChanges: true }, snapshot => {
+            if (!snapshot.metadata.fromCache && !snapshot.metadata.hasPendingWrites) callback(snapshot);
+          }, error => { if (!stopped) onError(error); }
+        ));
+        watch(rosterRef, snapshot => {
+          roster = snapshot.data();
+          publish();
+        });
+        watch(growthRef, snapshot => {
+          growth = snapshot.data() ?? defaultGrowth;
+          publish();
+        });
+        watch(sdk.query(adjustments, sdk.orderBy('createdAt', 'desc')), snapshot => {
+          records = snapshot.docs.map(doc => {
+            const record = doc.data();
+            return { ...record, id: doc.id, createdAt: record.createdAt.toMillis() };
+          });
+          publish();
+        });
+      };
+      initialize().catch(error => { if (!stopped) onError(error); });
       return () => {
-        stopStudents();
-        stopHistory();
+        stopped = true;
+        unsubscribe.forEach(stop => stop());
       };
     },
-    add(name, seat) {
-      return sdk.addDoc(students, { name, seat, points: 0, archived: false });
+    changeRoster: changeCloudRoster,
+    setGrowth(growth) {
+      return sdk.setDoc(growthRef, growth);
     },
-    archive(id) {
-      return sdk.updateDoc(sdk.doc(students, id), { archived: true });
-    },
-    setPet(id, petId) {
-      return sdk.updateDoc(sdk.doc(students, id), { pet: petById(petId).id });
-    },
-    adjust(ids, delta, reason) {
-      const studentRefs = ids.map(id => sdk.doc(students, id));
-      const adjustment = sdk.doc(adjustments);
+    adjust(id, ids, delta, reason) {
+      const ref = sdk.doc(adjustments, id);
       return sdk.runTransaction(db, async transaction => {
-        const snapshots = await Promise.all(studentRefs.map(ref => transaction.get(ref)));
-        const participants = snapshots.map(snapshot => snapshot.exists()
-          ? { id: snapshot.id, ...snapshot.data() }
-          : null);
-        validateAdjustment(participants, delta);
-        studentRefs.forEach((ref, index) => {
-          transaction.update(ref, { points: participants[index].points + delta });
-        });
-        transaction.set(adjustment, {
-          reason,
-          delta,
-          students: participants.map(studentIdentity),
+        if ((await transaction.get(ref)).exists()) return;
+        const roster = await transaction.get(rosterRef);
+        transaction.set(ref, { ...adjustmentPayload(roster.data(), ids, delta, reason), createdAt: sdk.serverTimestamp() });
+      });
+    },
+    undo(id) {
+      const correction = sdk.doc(adjustments, 'undo-' + id);
+      return sdk.runTransaction(db, async transaction => {
+        if ((await transaction.get(correction)).exists()) return;
+        const original = await transaction.get(sdk.doc(adjustments, id));
+        if (!original.exists()) throw new Error('找不到原始紀錄。');
+        transaction.set(correction, {
+          ...reverseAdjustment({ ...original.data(), id }),
           createdAt: sdk.serverTimestamp()
         });
       });
